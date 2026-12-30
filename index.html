@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Mizatra ERP</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <meta name="theme-color" content="#0d2247">
+  <style>
+    :root{color-scheme:light;--bg:#f3f5f9;--card:#fff;--ink:#0d1b33;--mute:#56627a;--line:#d8deea;--navy:#0d2247;--or:#f57c13;--ok:#1a8f4a;--ko:#c0392b}
+    @media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#08132a;--card:#10213f;--ink:#eef2fa;--mute:#a3afc8;--line:#263a61;--navy:#050d1f}}
+    *{box-sizing:border-box}
+    body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.4 system-ui,sans-serif}
+    header{background:var(--navy);color:#fff;padding:12px 16px;border-bottom:4px solid var(--or);display:flex;align-items:center;gap:10px}
+    header h1{margin:0;font-size:18px;font-style:italic;flex:1}
+    header button{background:transparent;color:#fff;border:1px solid #ffffff55;padding:6px 10px}
+    nav{display:flex;gap:4px;overflow-x:auto;padding:8px 12px}
+    button,input,select,textarea{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:9px 11px;min-width:0}
+    button{cursor:pointer;white-space:nowrap}
+    .on,.main{background:var(--or);border-color:var(--or);color:#0d1b33;font-weight:700}
+    main{max-width:960px;margin:auto;padding:0 12px 30px}
+    .bar,form{display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin:8px 0 14px}
+    .kpi{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px}
+    .kpi div{background:var(--card);border-radius:10px;padding:10px 12px;border-left:3px solid var(--or)}
+    .kpi b{display:block;font-size:20px}
+    small{color:var(--mute)}
+    h2{font-size:16px;margin:18px 0 8px}
+    .scroll{overflow-x:auto}
+    table{width:100%;border-collapse:collapse;background:var(--card)}
+    td,th{padding:8px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
+    th{font-size:12px;text-transform:uppercase;color:var(--mute)}
+    #msg{color:var(--mute);margin:6px 0}
+    @media(max-width:700px){
+      nav{position:fixed;left:0;right:0;bottom:0;z-index:5;background:var(--card);border-top:1px solid var(--line);padding:6px 4px calc(6px + env(safe-area-inset-bottom,0px))}
+      nav button{flex:1;min-width:0;min-height:52px;padding:4px 1px;font-size:10.5px;white-space:normal}
+      main{padding-bottom:90px}
+      button,input,select{font-size:16px;min-height:44px}
+      table:has(td[data-l]) tr{display:block;background:var(--card);border-radius:10px;margin-bottom:8px;padding:6px 10px}
+      table:has(td[data-l]) tr:first-child{display:none}
+      table:has(td[data-l]) td{display:flex;justify-content:space-between;gap:10px;border:0}
+      td[data-l]::before{content:attr(data-l);color:var(--mute);text-transform:capitalize}
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Mizatra ERP</h1>
+    <span id="who" style="font-size:12px;opacity:.8"></span>
+    <button id="out" hidden>Déconnexion</button>
+  </header>
+  <nav id="nav"></nav>
+  <main>
+    <p id="msg">Chargement…</p>
+    <form id="login" hidden>
+      <input name="nom" placeholder="Nom complet" autocomplete="username" required>
+      <input name="password" type="password" placeholder="Mot de passe" autocomplete="current-password" required>
+      <button class="main">Se connecter</button>
+    </form>
+    <div id="ctl"></div>
+    <div id="view"></div>
+  </main>
+
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+  <script src="config.js"></script>
+  <script>
+    /* ==================== HELPERS ==================== */
+    const $ = id => document.getElementById(id);
+    const esc = v => String(v ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+    const iso = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    const today = () => iso(new Date());
+    const ar = n => Math.round(n || 0).toLocaleString('fr-FR') + ' Ar';
+    const num = v => +v || 0;
+
+    /* ==================== SCHÉMAS ERP ==================== */
+    const SCHEMAS = {
+      clients:    { label: 'Clients',   icon: '👤', fields: [['nom','Nom','text',1],['tel','Téléphone','tel'],['email','E-mail','email'],['adresse','Adresse','text']] },
+      prospects:  { label: 'Prospects', icon: '🎯', fields: [['date','Date','date',1],['nom','Nom','text',1],['tel','Téléphone','tel'],['source','Source','select',0,['Facebook','Boost','Appel','Recommandation','Site web']],['statut','Statut','select',0,['Nouveau','À relancer','Inscrit','Perdu']]] },
+      ventes:     { label: 'Ventes',    icon: '💰', fields: [['date','Date','date',1],['client','Client','text',1],['offre','Offre','select',0,['Pack AVIA avec voiture','Pack AVIA sans voiture','Pack Tongava','Offre dimanche','Offre duo']],['montant','Montant (Ar)','number',1],['paye','Payé','select',0,['Oui','Non']]] },
+      stock:      { label: 'Stock',     icon: '📦', fields: [['nom','Article','text',1],['qte','Quantité','number',1],['seuil','Seuil alerte','number'],['prix','Prix unitaire (Ar)','number']] },
+      mouvements: { label: 'Dépenses',  icon: '🧾', fields: [['date','Date','date',1],['type','Type','select',0,['Carburant','Boost','Loyer','Salaire','Autre dépense','Autre recette']],['montant','Montant (Ar)','number',1],['note','Note','text']] },
+      seances:    { label: 'Planning',  icon: '📅', fields: [['date','Date','date',1],['heure','Heure','time',1],['client','Client','text',1],['statut','Statut','select',0,['Prévue','Faite','Annulée']]] }
+    };
+
+    /* ==================== ÉTAT ==================== */
+    const DB = {};
+    Object.keys(SCHEMAS).forEach(k => DB[k] = []);
+    let tab = 'bord', per = 'Mois', day = today(), armed = '', role = '', nomUser = '', fstore = null, auth = null, unsub = null;
+
+    /* ==================== PÉRIODE ==================== */
+    function range() {
+      const d = new Date(day + 'T12:00'), a = new Date(d), b = new Date(d);
+      if (per === 'Semaine') { a.setDate(d.getDate() - (d.getDay() + 6) % 7); b.setTime(a); b.setDate(a.getDate() + 6); }
+      if (per === 'Mois') { a.setDate(1); b.setMonth(b.getMonth() + 1, 0); }
+      if (per === 'Année') { a.setMonth(0, 1); b.setMonth(11, 31); }
+      return [iso(a), iso(b)];
+    }
+    const within = (k, a, b) => DB[k].filter(x => (x.date || '') >= a && (x.date || '') <= b);
+
+    /* ==================== CALCULS ERP ==================== */
+    function kpis(a, b) {
+      const v = within('ventes', a, b), m = within('mouvements', a, b), s = within('seances', a, b);
+      const ca = v.reduce((t, x) => t + num(x.montant), 0);
+      const encaisse = v.filter(x => x.paye === 'Oui').reduce((t, x) => t + num(x.montant), 0);
+      const impayes = v.filter(x => x.paye !== 'Oui').reduce((t, x) => t + num(x.montant), 0);
+      const rec = encaisse + m.filter(x => x.type === 'Autre recette').reduce((t, x) => t + num(x.montant), 0);
+      const dep = m.filter(x => x.type !== 'Autre recette').reduce((t, x) => t + num(x.montant), 0);
+      const stockVal = DB.stock.reduce((t, x) => t + num(x.qte) * num(x.prix), 0);
+      const stockAlert = DB.stock.filter(x => num(x.qte) <= num(x.seuil || 0)).length;
+      const seaDone = s.filter(x => x.statut === 'Faite').length;
+      return { ca, encaisse, impayes, rec, dep, solde: rec - dep, stockVal, stockAlert, seaDone, nbClients: DB.clients.length };
+    }
+
+    /* ==================== RENDU ==================== */
+    const TABS = { bord: '📊 Tableau de bord', clients: '👤 Clients', prospects: '🎯 Prospects', ventes: '💰 Ventes', stock: '📦 Stock', mouvements: '🧾 Dépenses', seances: '📅 Planning' };
+
+    function controls() {
+      $('nav').innerHTML = Object.entries(TABS).map(([k, v]) => `<button data-tab="${k}" class="${k == tab ? 'on' : ''}">${v}</button>`).join('');
+      let h = '';
+      if (tab !== 'bord') {
+        const S = SCHEMAS[tab];
+        h += '<form id="add">' + S.fields.map(([n, l, t, req, opts]) => {
+          if (t === 'select') return `<select name="${n}" aria-label="${l}">${(opts || []).map(o => `<option>${esc(o)}</option>`).join('')}</select>`;
+          const val = n === 'date' ? day : '';
+          return `<input name="${n}" type="${t}" value="${val}" ${req ? 'required' : ''} ${t === 'number' ? 'min="0"' : ''} placeholder="${l}" aria-label="${l}">`;
+        }).join('') + '<button class="main">＋ Ajouter</button></form>';
+      }
+      if (['bord', 'ventes', 'mouvements', 'seances', 'prospects'].includes(tab)) {
+        h += '<div class="bar"><select id="per">' + ['Jour', 'Semaine', 'Mois', 'Année'].map(p => `<option ${p == per ? 'selected' : ''}>${p}</option>`).join('') + `</select><input type="date" id="day" value="${day}"></div>`;
+      }
+      $('ctl').innerHTML = h;
+    }
+
+    const table = (h, rows) => rows.length
+      ? '<div class="scroll"><table><tr>' + h.map(x => '<th>' + x + '</th>').join('') + '</tr>' + rows.join('') + '</table></div>'
+      : '<p><small>Aucune donnée pour cette période.</small></p>';
+
+    function renderBoard() {
+      const [a, b] = range(), k = kpis(a, b);
+      let h = '<div class="kpi">' + [
+        ['Chiffre d’affaires', ar(k.ca)], ['Encaissé', ar(k.encaisse)], ['Impayés', ar(k.impayes)],
+        ['Recettes', ar(k.rec)], ['Dépenses', ar(k.dep)], ['Solde', ar(k.solde)],
+        ['Valeur stock', ar(k.stockVal)], ['Alertes stock', k.stockAlert],
+        ['Clients', k.nbClients], ['Séances faites', k.seaDone]
+      ].map(([l, v]) => `<div><small>${l}</small><b>${v}</b></div>`).join('') + '</div>';
+
+      const by = {};
+      within('ventes', a, b).forEach(x => { by[x.offre] ??= [0, 0]; by[x.offre][0]++; by[x.offre][1] += num(x.montant); });
+      h += '<h2>Top offres</h2>' + table(['Offre', 'Ventes', 'Montant'],
+        Object.entries(by).sort((x, y) => y[1][1] - x[1][1]).map(([o, [n, m]]) => `<tr><td>${esc(o)}</td><td>${n}</td><td>${ar(m)}</td></tr>`));
+
+      const alerts = DB.stock.filter(x => num(x.qte) <= num(x.seuil || 0));
+      h += '<h2>Alertes stock</h2>' + table(['Article', 'Qté', 'Seuil'],
+        alerts.map(x => `<tr><td>${esc(x.nom)}</td><td>${x.qte}</td><td>${x.seuil || 0}</td></tr>`));
+
+      const imp = within('ventes', a, b).filter(x => x.paye !== 'Oui');
+      h += '<h2>Factures impayées</h2>' + table(['Date', 'Client', 'Offre', 'Montant'],
+        imp.map(x => `<tr><td>${esc(x.date)}</td><td>${esc(x.client)}</td><td>${esc(x.offre)}</td><td>${ar(x.montant)}</td></tr>`));
+
+      return h;
+    }
+
+    function renderList() {
+      const S = SCHEMAS[tab];
+      const rows = ['clients', 'stock'].includes(tab) ? DB[tab] : (() => { const [a, b] = range(); return within(tab, a, b); })();
+      const sorted = [...rows].sort((x, y) => (y.date || '').localeCompare(x.date || ''));
+      return table(
+        [...S.fields.map(f => f[1]), ''],
+        sorted.map(x => '<tr>' +
+          S.fields.map(([n, l, t, req, opts]) => {
+            let val = x[n] ?? '';
+            if (t === 'number' && n === 'montant') val = ar(val);
+            else if (t === 'number') val = String(val);
+            else val = esc(val);
+            if (n === 'statut' || n === 'paye') {
+              const list = n === 'statut' ? (opts || []) : ['Oui', 'Non'];
+              return `<td data-l="${esc(l)}"><select data-id="${esc(x.id)}" data-col="${tab}" data-field="${n}">${list.map(o => `<option ${o == x[n] ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select></td>`;
+            }
+            if (n === 'qte') return `<td data-l="${esc(l)}"><input type="number" min="0" value="${esc(val)}" data-id="${esc(x.id)}" data-col="${tab}" data-field="qte" style="width:80px"></td>`;
+            return `<td data-l="${esc(l)}">${val}</td>`;
+          }).join('') +
+          `<td>${role === 'admin' ? `<button data-del="${esc(x.id)}" data-col="${tab}">${armed == x.id ? 'Confirmer ?' : '🗑'}</button>` : ''}</td></tr>`
+        ));
+    }
+
+    function render() {
+      $('view').innerHTML = tab === 'bord' ? renderBoard() : renderList();
+    }
+
+    const show = () => { controls(); render(); };
+    const say = t => $('msg').textContent = t;
+    const fail = () => say('Échec : vérifiez la connexion et vos droits.');
+
+    /* ==================== ACTIONS ==================== */
+    document.addEventListener('click', async e => {
+      const t = e.target.dataset;
+      if (t.tab) { tab = t.tab; armed = ''; show(); }
+      if (t.del) {
+        if (role !== 'admin') return;
+        if (armed !== t.del) { armed = t.del; render(); return; }
+        try { await fstore.collection(t.col).doc(t.del).delete(); armed = ''; await reload(); }
+        catch { fail(); }
+      }
+    });
+
+    document.addEventListener('change', async e => {
+      const el = e.target;
+      if (el.id === 'per') { per = el.value; render(); return; }
+      if (el.id === 'day' && el.value) { day = el.value; show(); return; }
+      if (el.dataset.id && el.dataset.col) {
+        const val = el.dataset.field === 'qte' ? num(el.value) : el.value;
+        try { await fstore.collection(el.dataset.col).doc(el.dataset.id).update({ [el.dataset.field]: val }); await reload(); }
+        catch { fail(); }
+      }
+    });
+
+    document.addEventListener('submit', async e => {
+      e.preventDefault();
+      if (e.target.id === 'login') return login(e.target);
+      if (!fstore) { say('Base indisponible.'); return; }
+      const f = e.target, o = Object.fromEntries(new FormData(f)), btn = f.querySelector('button');
+      const S = SCHEMAS[tab];
+      S.fields.forEach(([n, l, t]) => { if (t === 'number') o[n] = num(o[n]); });
+      btn.disabled = true;
+      try { await fstore.collection(tab).add(o); if (o.date) day = o.date; say('✓ Ajouté.'); f.reset(); show(); await reload(); }
+      catch { btn.disabled = false; fail(); }
+    });
+
+    /* ==================== FIREBASE ==================== */
+    const norm = s => String(s).toLowerCase().replace(/\s+/g, '');
+
+    async function login(f) {
+      const fd = new FormData(f), nom = (fd.get('nom') || '').trim(), mdp = fd.get('password') || '';
+      if (!nom || !mdp) return say('Renseignez le nom et le mot de passe.');
+      try {
+        const s = await fstore.collection('noms').doc(norm(nom)).get();
+        if (!s.exists) return say('Nom inconnu ou mot de passe incorrect.');
+        await auth.signInWithEmailAndPassword(s.data().email, mdp);
+        f.reset();
+      } catch { return say('Nom inconnu ou mot de passe incorrect.'); }
+    }
+
+    async function reload() {
+      try {
+        const keys = Object.keys(SCHEMAS);
+        const all = await Promise.all(keys.map(k => fstore.collection(k).get()));
+        all.forEach((snap, i) => { DB[keys[i]] = snap.docs.map(d => ({ ...d.data(), id: d.id })); });
+        render();
+      } catch { fail(); }
+    }
+
+    function listen() {
+      if (unsub) unsub.forEach(u => u && u());
+      unsub = Object.keys(SCHEMAS).map(k => fstore.collection(k).onSnapshot(snap => {
+        DB[k] = snap.docs.map(d => ({ ...d.data(), id: d.id }));
+        render();
+      }, fail));
+    }
+
+    /* ==================== BOOT ==================== */
+    ['nav', 'ctl', 'view'].forEach(i => $(i).hidden = true);
+
+    if (window.FIREBASE_CONFIG) {
+      firebase.initializeApp(FIREBASE_CONFIG);
+      auth = firebase.auth();
+      fstore = firebase.firestore();
+
+      auth.onAuthStateChanged(async u => {
+        if (!u) {
+          role = ''; nomUser = ''; fstore = null;
+          $('login').hidden = false; $('out').hidden = true; $('who').textContent = '';
+          ['nav', 'ctl', 'view'].forEach(i => $(i).hidden = true);
+          Object.keys(DB).forEach(k => DB[k] = []);
+          if (unsub) { unsub.forEach(x => x && x()); unsub = null; }
+          say('Connectez-vous.');
+          return;
+        }
+        try {
+          const m = await firebase.firestore().collection('membres').doc(u.uid).get();
+          if (!m.exists) throw 1;
+          role = m.data().role; nomUser = m.data().nom;
+          say('Connecté.');
+          $('login').hidden = true; $('out').hidden = false; $('who').textContent = `${nomUser} · ${role}`;
+          ['nav', 'ctl', 'view'].forEach(i => $(i).hidden = false);
+          await reload(); listen(); show();
+        } catch {
+          await auth.signOut(); say('Ce compte n’est pas autorisé.');
+        }
+      });
+
+      $('out').onclick = async () => {
+        await auth.signOut();
+        tab = 'bord'; per = 'Mois'; day = today(); armed = '';
+        role = ''; nomUser = '';
+      };
+
+      if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+    } else {
+      say('Configuration manquante : remplissez config.js.');
+    }
+  </script>
+</body>
+</html>
