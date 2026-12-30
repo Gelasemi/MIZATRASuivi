@@ -48,24 +48,14 @@
   <header>
     <h1>Mizatra ERP</h1>
     <span id="who" style="font-size:12px;opacity:.8"></span>
-    <button id="out" hidden>Déconnexion</button>
+    <button id="exp">Sauvegarder</button><button id="imp">Restaurer</button><input type="file" id="file" accept=".json" hidden>
   </header>
   <nav id="nav"></nav>
   <main>
     <p id="msg">Chargement…</p>
-    <form id="login" hidden>
-      <input name="nom" placeholder="Nom complet" autocomplete="username" required>
-      <input name="password" type="password" placeholder="Mot de passe" autocomplete="current-password" required>
-      <button class="main">Se connecter</button>
-    </form>
     <div id="ctl"></div>
     <div id="view"></div>
   </main>
-
-  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
-  <script src="config.js"></script>
   <script>
     /* ==================== HELPERS ==================== */
     const $ = id => document.getElementById(id);
@@ -192,7 +182,7 @@
 
     const show = () => { controls(); render(); };
     const say = t => $('msg').textContent = t;
-    const fail = () => say('Échec : vérifiez la connexion et vos droits.');
+    const fail = () => say('Échec de l’enregistrement sur cet appareil.');
 
     /* ==================== ACTIONS ==================== */
     document.addEventListener('click', async e => {
@@ -219,8 +209,7 @@
 
     document.addEventListener('submit', async e => {
       e.preventDefault();
-      if (e.target.id === 'login') return login(e.target);
-      if (!fstore) { say('Base indisponible.'); return; }
+            if (!fstore) { say('Base indisponible.'); return; }
       const f = e.target, o = Object.fromEntries(new FormData(f)), btn = f.querySelector('button');
       const S = SCHEMAS[tab];
       S.fields.forEach(([n, l, t]) => { if (t === 'number') o[n] = num(o[n]); });
@@ -229,78 +218,58 @@
       catch { btn.disabled = false; fail(); }
     });
 
-    /* ==================== FIREBASE ==================== */
-    const norm = s => String(s).toLowerCase().replace(/\s+/g, '');
-
-    async function login(f) {
-      const fd = new FormData(f), nom = (fd.get('nom') || '').trim(), mdp = fd.get('password') || '';
-      if (!nom || !mdp) return say('Renseignez le nom et le mot de passe.');
-      try {
-        const s = await fstore.collection('noms').doc(norm(nom)).get();
-        if (!s.exists) return say('Nom inconnu ou mot de passe incorrect.');
-        await auth.signInWithEmailAndPassword(s.data().email, mdp);
-        f.reset();
-      } catch (e) { console.error(e); say('Connexion impossible : ' + (e.code || e.message)); }
-    }
+    /* ==================== BASE LOCALE ==================== */
+    const KEY = 'mizatra-erp';
+    const read = () => JSON.parse(localStorage.getItem(KEY) || '{}');
+    const write = d => localStorage.setItem(KEY, JSON.stringify(d));
+    function change(k, fn) { const d = read(); d[k] = fn(d[k] || []); write(d); }
+    const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+    const store = { collection: k => ({
+      add: async o => change(k, l => [...l, { ...o, id: newId() }]),
+      doc: id => ({
+        update: async o => change(k, l => l.map(x => x.id === id ? { ...x, ...o } : x)),
+        delete: async () => change(k, l => l.filter(x => x.id !== id))
+      })
+    }) };
 
     async function reload() {
+      const d = read();
+      Object.keys(SCHEMAS).forEach(k => DB[k] = d[k] || []);
+      render();
+    }
+
+    $('exp').onclick = () => {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([JSON.stringify(read())], { type: 'application/json' }));
+      a.download = 'mizatra-sauvegarde-' + today() + '.json';
+      a.click();
+    };
+    $('imp').onclick = () => $('file').click();
+    $('file').onchange = async e => {
+      const file = e.target.files[0];
+      if (!file) return;
       try {
-        const keys = Object.keys(SCHEMAS);
-        const all = await Promise.all(keys.map(k => fstore.collection(k).get()));
-        all.forEach((snap, i) => { DB[keys[i]] = snap.docs.map(d => ({ ...d.data(), id: d.id })); });
-        render();
-      } catch { fail(); }
-    }
+        const d = JSON.parse(await file.text()), keys = Object.keys(SCHEMAS);
+        if (!keys.some(k => Array.isArray(d[k]))) throw 1;
+        keys.forEach(k => {
+          d[k] = Array.isArray(d[k]) ? d[k] : [];
+          d[k].forEach(x => ['montant', 'qte', 'seuil', 'prix'].forEach(n => { if (n in x) x[n] = num(x[n]); }));
+        });
+        if (confirm('Remplacer les données de cet appareil par cette sauvegarde ?')) { write(d); await reload(); say('✓ Données restaurées.'); }
+      } catch { say('Fichier de sauvegarde non valide.'); }
+      e.target.value = '';
+    };
 
-    function listen() {
-      if (unsub) unsub.forEach(u => u && u());
-      unsub = Object.keys(SCHEMAS).map(k => fstore.collection(k).onSnapshot(snap => {
-        DB[k] = snap.docs.map(d => ({ ...d.data(), id: d.id }));
-        render();
-      }, fail));
-    }
-
-    /* ==================== BOOT ==================== */
-    ['nav', 'ctl', 'view'].forEach(i => $(i).hidden = true);
-
-    if (window.FIREBASE_CONFIG) {
-      firebase.initializeApp(FIREBASE_CONFIG);
-      auth = firebase.auth();
-      fstore = firebase.firestore();
-
-      auth.onAuthStateChanged(async u => {
-        if (!u) {
-          role = ''; nomUser = '';
-          $('login').hidden = false; $('out').hidden = true; $('who').textContent = '';
-          ['nav', 'ctl', 'view'].forEach(i => $(i).hidden = true);
-          Object.keys(DB).forEach(k => DB[k] = []);
-          if (unsub) { unsub.forEach(x => x && x()); unsub = null; }
-          say('Connectez-vous.');
-          return;
-        }
-        try {
-          const m = await firebase.firestore().collection('membres').doc(u.uid).get();
-          if (!m.exists) throw 1;
-          role = m.data().role; nomUser = m.data().nom;
-          say('Connecté.');
-          $('login').hidden = true; $('out').hidden = false; $('who').textContent = `${nomUser} · ${role}`;
-          ['nav', 'ctl', 'view'].forEach(i => $(i).hidden = false);
-          await reload(); listen(); show();
-        } catch {
-          await auth.signOut(); say('Ce compte n’est pas autorisé.');
-        }
-      });
-
-      $('out').onclick = async () => {
-        await auth.signOut();
-        tab = 'bord'; per = 'Mois'; day = today(); armed = '';
-        role = ''; nomUser = '';
-      };
-
+    /* ==================== DÉMARRAGE ==================== */
+    (async () => {
+      try {
+        read();
+        role = 'admin'; fstore = store;
+        say('Données enregistrées sur cet appareil. Pensez à sauvegarder.');
+        show(); await reload();
+      } catch { say('Stockage inaccessible ou données illisibles. Rien n’a été modifié.'); }
       if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
-    } else {
-      say('Configuration manquante : remplissez config.js.');
-    }
+    })();
   </script>
 </body>
 </html>
