@@ -46,14 +46,18 @@
     .col{flex:1 0 34px;text-align:center}
     .bars{display:flex;align-items:flex-end;justify-content:center;gap:2px;height:120px;border-bottom:1px solid var(--line)}
     .bars i{width:11px;background:var(--or)} .bars i+i{background:#4d86d9}
+    .col{cursor:pointer;background:none;border:0;padding:0;min-height:0}
     .key i{display:inline-block;width:10px;height:10px;margin:0 4px 0 10px;background:var(--or)} .key i.b{background:#4d86d9}
+    .graphs{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr))}
+    .graphs section{background:var(--card);border-radius:10px;padding:8px 10px;min-width:0} .graphs h2{margin:4px 0 8px}
+    .canvas{position:relative;height:260px}
   </style>
 </head>
 <body>
   <header>
     <h1>Mizatra ERP</h1>
     <span id="who" style="font-size:12px;opacity:.8"></span>
-    <button id="exp">Sauvegarder</button><button id="imp">Restaurer</button><input type="file" id="file" accept=".json" hidden>
+    <button id="imp">Copie précédente</button>
   </header>
   <nav id="nav"></nav>
   <main>
@@ -61,6 +65,7 @@
     <div id="ctl"></div>
     <div id="view"></div>
   </main>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
   <script>
     /* ==================== HELPERS ==================== */
     const $ = id => document.getElementById(id);
@@ -83,7 +88,7 @@
     /* ==================== ÉTAT ==================== */
     const DB = {};
     Object.keys(SCHEMAS).forEach(k => DB[k] = []);
-    let tab = 'bord', per = 'Mois', day = today(), armed = '', role = '', nomUser = '', fstore = null, auth = null, unsub = null;
+    let tab = 'bord', per = 'Mois', day = today(), armed = '', choix = '', role = '', nomUser = '', fstore = null, auth = null, unsub = null;
 
     /* ==================== PÉRIODE ==================== */
     function range() {
@@ -133,19 +138,47 @@
       ? '<div class="scroll"><table><tr>' + h.map(x => '<th>' + x + '</th>').join('') + '</tr>' + rows.join('') + '</table></div>'
       : '<p><small>Aucune donnée pour cette période.</small></p>';
 
-    function chart(titre, noms, calc, fmt) {
-      let [a, b] = range();
-      const cles = [];
+    let graphes = [];
+    const TITRES = ['Trésorerie (courbes)', 'Carburant et boost', 'Activité', 'Ventes par offre', 'Répartition des dépenses'];
+
+    function draw() {
+      graphes.forEach(g => g.destroy()); graphes = [];
+      if (tab !== 'bord') return;
+      if (!window.Chart) { document.querySelectorAll('.canvas').forEach(c => c.textContent = 'Graphique indisponible : vérifiez la connexion Internet.'); return; }
+      const [a, b] = range(), cles = [];
       if (per === 'Année') for (let m = 1; m <= 12; m++) cles.push(a.slice(0, 5) + String(m).padStart(2, '0'));
       else {
         const d = new Date(a + 'T12:00');
         if (per === 'Jour') d.setDate(d.getDate() - 6);
         while (iso(d) <= b) { cles.push(iso(d)); d.setDate(d.getDate() + 1); }
       }
-      const v = cles.map(c => c.length === 7 ? calc(c + '-01', c + '-31') : calc(c, c));
-      const max = Math.max(0, ...v.flat());
-      return `<h2>${titre}${per === 'Jour' ? ' (7 jours)' : ''}</h2><small class="key"><i></i>${noms[0]}<i class="b"></i>${noms[1]}. Maximum : ${fmt(max)}</small><div class="ch">` +
-        cles.map((c, n) => `<div class="col" title="${noms[0]} : ${fmt(v[n][0])}, ${noms[1]} : ${fmt(v[n][1])}"><div class="bars">${v[n].map(x => `<i style="height:${max ? x / max * 100 : 0}%"></i>`).join('')}</div><small>${c.length === 7 ? c.slice(5) : c.slice(8) + '/' + c.slice(5, 7)}</small></div>`).join('') + '</div>';
+      const bornes = cles.map(c => c.length === 7 ? [c + '-01', c + '-31'] : [c, c]);
+      const labels = cles.map(c => c.length === 7 ? c.slice(5) + '/' + c.slice(0, 4) : c.slice(8) + '/' + c.slice(5, 7));
+      const total = (l) => l.reduce((t, x) => t + num(x.montant), 0);
+      const k = bornes.map(([x, y]) => kpis(x, y));
+      const type = t => bornes.map(([x, y]) => total(within('mouvements', x, y).filter(m => m.type === t)));
+      const texte = getComputedStyle(document.body).color;
+      const serie = (label, data, c) => ({ label, data, borderColor: c, backgroundColor: c, cubicInterpolationMode: 'monotone' });
+      const groupe = (champ, liste) => { const o = {}; liste.forEach(x => o[x[champ]] = (o[x[champ]] || 0) + num(x.montant)); return o; };
+      const creer = (i, genre, noms, datasets, clic) => {
+        const rond = genre === 'doughnut';
+        graphes.push(new Chart($('g' + i), {
+          type: genre, data: { labels: noms, datasets },
+          options: {
+            maintainAspectRatio: false, color: texte, animation: false,
+            interaction: rond ? { mode: 'nearest', intersect: true } : { mode: 'index', intersect: false },
+            plugins: { legend: { position: 'bottom', labels: { color: texte } } },
+            scales: rond ? {} : { x: { ticks: { color: texte } }, y: { beginAtZero: true, ticks: { color: texte, precision: 0 } } },
+            onClick: clic ? (e, els) => { if (els.length) { choix = cles[els[0].index]; setTimeout(render); } } : undefined
+          }
+        }));
+      };
+      creer(0, 'line', labels, [serie('Recettes', k.map(x => x.rec), '#1a8f4a'), serie('Dépenses', k.map(x => x.dep), '#c0392b'), serie('Solde', k.map(x => x.solde), '#4d86d9')], true);
+      creer(1, 'bar', labels, [serie('Carburant', type('Carburant'), '#f57c13'), serie('Boost', type('Boost'), '#4d86d9')], true);
+      creer(2, 'line', labels, [serie('Ventes', bornes.map(([x, y]) => within('ventes', x, y).length), '#f57c13'), serie('Séances faites', k.map(x => x.seaDone), '#4d86d9')], true);
+      const couleurs = ['#f57c13', '#4d86d9', '#1a8f4a', '#c0392b', '#8e5bd0', '#c9a227'];
+      [[3, groupe('offre', within('ventes', a, b))], [4, groupe('type', within('mouvements', a, b).filter(m => m.type !== 'Autre recette'))]]
+        .forEach(([i, o]) => creer(i, 'doughnut', Object.keys(o), [{ data: Object.values(o), backgroundColor: couleurs }]));
     }
 
     function renderBoard() {
@@ -157,10 +190,16 @@
         ['Clients', k.nbClients], ['Séances faites', k.seaDone]
       ].map(([l, v]) => `<div><small>${l}</small><b>${v}</b></div>`).join('') + '</div>';
 
-      const somme = (a, b, type) => within('mouvements', a, b).filter(x => x.type === type).reduce((t, x) => t + num(x.montant), 0);
-      h += chart('Trésorerie', ['Recettes', 'Dépenses'], (a, b) => { const k = kpis(a, b); return [k.rec, k.dep]; }, ar);
-      h += chart('Carburant et boost', ['Carburant', 'Boost'], (a, b) => [somme(a, b, 'Carburant'), somme(a, b, 'Boost')], ar);
-      h += chart('Activité', ['Ventes', 'Séances faites'], (a, b) => [within('ventes', a, b).length, kpis(a, b).seaDone], String);
+      h += '<div class="graphs">' + TITRES.map((t, i) => `<section><h2>${t}</h2><div class="canvas"><canvas id="g${i}"></canvas></div></section>`).join('') + '</div>';
+
+      if (choix) {
+        const rows = ['ventes', 'mouvements', 'seances'].flatMap(c => DB[c].filter(x => (x.date || '').startsWith(choix)).map(x => [x.date,
+          c === 'ventes' ? 'Vente' : c === 'seances' ? 'Séance' : x.type,
+          c === 'ventes' ? x.client + ' · ' + x.offre + (x.paye === 'Oui' ? '' : ' (impayé)') : c === 'seances' ? x.client + ' · ' + x.statut : x.note || '',
+          c === 'seances' ? '' : ar(x.montant)]));
+        h += '<h2>Flux du ' + esc(choix.split('-').reverse().join('/')) + '</h2>' + table(['Date', 'Type', 'Détail', 'Montant'],
+          rows.sort().map(r => '<tr>' + r.map(v => '<td>' + esc(v) + '</td>').join('') + '</tr>'));
+      } else h += '<p><small>Touchez un point ou une barre d’un graphique pour voir ses flux.</small></p>';
 
       const by = {};
       within('ventes', a, b).forEach(x => { by[x.offre] ??= [0, 0]; by[x.offre][0]++; by[x.offre][1] += num(x.montant); });
@@ -203,6 +242,7 @@
 
     function render() {
       $('view').innerHTML = tab === 'bord' ? renderBoard() : renderList();
+      draw();
     }
 
     const show = () => { controls(); render(); };
@@ -211,6 +251,8 @@
 
     /* ==================== ACTIONS ==================== */
     document.addEventListener('click', async e => {
+      const col = e.target.closest('[data-j]');
+      if (col) { choix = col.dataset.j; render(); return; }
       const t = e.target.dataset;
       if (t.tab) { tab = t.tab; armed = ''; show(); }
       if (t.del) {
@@ -223,7 +265,7 @@
 
     document.addEventListener('change', async e => {
       const el = e.target;
-      if (el.id === 'per') { per = el.value; render(); return; }
+      if (el.id === 'per') { choix = ''; per = el.value; render(); return; }
       if (el.id === 'day' && el.value) { day = el.value; show(); return; }
       if (el.dataset.id && el.dataset.col) {
         const val = el.dataset.field === 'qte' ? num(el.value) : el.value;
@@ -246,7 +288,17 @@
     /* ==================== BASE LOCALE ==================== */
     const KEY = 'mizatra-erp';
     const read = () => JSON.parse(localStorage.getItem(KEY) || '{}');
-    const write = d => localStorage.setItem(KEY, JSON.stringify(d));
+    const COPIES = KEY + '-copies';
+    const copies = () => JSON.parse(localStorage.getItem(COPIES) || '{}');
+    const write = d => {
+      localStorage.setItem(KEY, JSON.stringify(d));
+      try {
+        const c = copies();
+        c[today()] = d;
+        Object.keys(c).sort().slice(0, -7).forEach(j => delete c[j]);
+        localStorage.setItem(COPIES, JSON.stringify(c));
+      } catch (e) { console.error(e); }
+    };
     function change(k, fn) { const d = read(); d[k] = fn(d[k] || []); write(d); }
     const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
     const store = { collection: k => ({
@@ -263,26 +315,14 @@
       render();
     }
 
-    $('exp').onclick = () => {
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(new Blob([JSON.stringify(read())], { type: 'application/json' }));
-      a.download = 'mizatra-sauvegarde-' + today() + '.json';
-      a.click();
-    };
-    $('imp').onclick = () => $('file').click();
-    $('file').onchange = async e => {
-      const file = e.target.files[0];
-      if (!file) return;
+    $('imp').onclick = async () => {
       try {
-        const d = JSON.parse(await file.text()), keys = Object.keys(SCHEMAS);
-        if (!keys.some(k => Array.isArray(d[k]))) throw 1;
-        keys.forEach(k => {
-          d[k] = Array.isArray(d[k]) ? d[k] : [];
-          d[k].forEach(x => ['montant', 'qte', 'seuil', 'prix'].forEach(n => { if (n in x) x[n] = num(x[n]); }));
-        });
-        if (confirm('Remplacer les données de cet appareil par cette sauvegarde ?')) { write(d); await reload(); say('✓ Données restaurées.'); }
-      } catch { say('Fichier de sauvegarde non valide.'); }
-      e.target.value = '';
+        const c = copies(), jours = Object.keys(c).sort().reverse().filter(j => j < today());
+        if (!jours.length) return say('Aucune copie d’un jour précédent pour l’instant.');
+        if (!confirm('Revenir à la copie du ' + jours[0] + ' ? Les changements faits depuis seront perdus.')) return;
+        localStorage.setItem(KEY, JSON.stringify(c[jours[0]]));
+        await reload(); say('✓ Copie du ' + jours[0] + ' restaurée.');
+      } catch { say('Restauration impossible.'); }
     };
 
     /* ==================== DÉMARRAGE ==================== */
@@ -290,7 +330,7 @@
       try {
         read();
         role = 'admin'; fstore = store;
-        say('Données enregistrées sur cet appareil. Pensez à sauvegarder.');
+        say('Données enregistrées sur cet appareil. Copie interne automatique.');
         show(); await reload();
       } catch { say('Stockage inaccessible ou données illisibles. Rien n’a été modifié.'); }
       if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
