@@ -42,6 +42,11 @@
       table:has(td[data-l]) td{display:flex;justify-content:space-between;gap:10px;border:0}
       td[data-l]::before{content:attr(data-l);color:var(--mute);text-transform:capitalize}
     }
+    .ch{display:flex;gap:6px;overflow-x:auto;background:var(--card);border-radius:10px;padding:10px}
+    .col{flex:1 0 34px;text-align:center}
+    .bars{display:flex;align-items:flex-end;justify-content:center;gap:2px;height:120px;border-bottom:1px solid var(--line)}
+    .bars i{width:11px;background:var(--or)} .bars i+i{background:#4d86d9}
+    .key i{display:inline-block;width:10px;height:10px;margin:0 4px 0 10px;background:var(--or)} .key i.b{background:#4d86d9}
   </style>
 </head>
 <body>
@@ -128,6 +133,21 @@
       ? '<div class="scroll"><table><tr>' + h.map(x => '<th>' + x + '</th>').join('') + '</tr>' + rows.join('') + '</table></div>'
       : '<p><small>Aucune donnée pour cette période.</small></p>';
 
+    function chart(titre, noms, calc, fmt) {
+      let [a, b] = range();
+      const cles = [];
+      if (per === 'Année') for (let m = 1; m <= 12; m++) cles.push(a.slice(0, 5) + String(m).padStart(2, '0'));
+      else {
+        const d = new Date(a + 'T12:00');
+        if (per === 'Jour') d.setDate(d.getDate() - 6);
+        while (iso(d) <= b) { cles.push(iso(d)); d.setDate(d.getDate() + 1); }
+      }
+      const v = cles.map(c => c.length === 7 ? calc(c + '-01', c + '-31') : calc(c, c));
+      const max = Math.max(0, ...v.flat());
+      return `<h2>${titre}${per === 'Jour' ? ' (7 jours)' : ''}</h2><small class="key"><i></i>${noms[0]}<i class="b"></i>${noms[1]}. Maximum : ${fmt(max)}</small><div class="ch">` +
+        cles.map((c, n) => `<div class="col" title="${noms[0]} : ${fmt(v[n][0])}, ${noms[1]} : ${fmt(v[n][1])}"><div class="bars">${v[n].map(x => `<i style="height:${max ? x / max * 100 : 0}%"></i>`).join('')}</div><small>${c.length === 7 ? c.slice(5) : c.slice(8) + '/' + c.slice(5, 7)}</small></div>`).join('') + '</div>';
+    }
+
     function renderBoard() {
       const [a, b] = range(), k = kpis(a, b);
       let h = '<div class="kpi">' + [
@@ -136,6 +156,11 @@
         ['Valeur stock', ar(k.stockVal)], ['Alertes stock', k.stockAlert],
         ['Clients', k.nbClients], ['Séances faites', k.seaDone]
       ].map(([l, v]) => `<div><small>${l}</small><b>${v}</b></div>`).join('') + '</div>';
+
+      const somme = (a, b, type) => within('mouvements', a, b).filter(x => x.type === type).reduce((t, x) => t + num(x.montant), 0);
+      h += chart('Trésorerie', ['Recettes', 'Dépenses'], (a, b) => { const k = kpis(a, b); return [k.rec, k.dep]; }, ar);
+      h += chart('Carburant et boost', ['Carburant', 'Boost'], (a, b) => [somme(a, b, 'Carburant'), somme(a, b, 'Boost')], ar);
+      h += chart('Activité', ['Ventes', 'Séances faites'], (a, b) => [within('ventes', a, b).length, kpis(a, b).seaDone], String);
 
       const by = {};
       within('ventes', a, b).forEach(x => { by[x.offre] ??= [0, 0]; by[x.offre][0]++; by[x.offre][1] += num(x.montant); });
